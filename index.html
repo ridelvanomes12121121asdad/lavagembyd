@@ -819,8 +819,12 @@
     Felipe: "#0f766e",
     Marcos: "#be185d",
     Jonathan: "#4338ca",
-    Danilo: "#c2410c"
+    Danilo: "#c2410c",
+    "Equipe da BR": "#a16207"
   };
+  // Carros registrados sem informar quem lavou: entram nos totais, mas não são de nenhum colaborador
+  const SEM_LAVADOR = "Sem lavador";
+  const ehLavagemValida = (r) => !!r && (EQUIPE[r.nome] !== undefined || r.nome === SEM_LAVADOR);
   const TIPOS = { novo: "Carro novo", of: "Oficina", teste: "Test drive", show: "Showroom", outros: "Outros" };
   const COR_TIPO = { novo: "#1b7f4b", of: "#b3382c", teste: "#b86e00", show: "#1f5fbf", outros: "#6b7280" };
   const PERIODOS = { hoje: "Hoje", sete: "Últimos 7 dias", trinta: "Últimos 30 dias", mes: "Este mês", tudo: "Todo o histórico" };
@@ -1166,9 +1170,23 @@
     let totalPolimento = 0;
     let totalFora = 0;
     let totalSubs = 0;
+    const semLavador = { total: 0, tipos: { novo: 0, of: 0, teste: 0, show: 0, outros: 0 } };
     for (const [dia, registros] of Object.entries(bruto.lavagens)) {
       if (dia < inicio) continue;
       for (const r of Object.values(registros || {})) {
+        // Carro registrado sem informar quem lavou: soma no total do painel, mas fica fora dos números por colaborador
+        if (r && r.nome === SEM_LAVADOR) {
+          semLavador.total++;
+          if (semLavador.tipos[r.tipo] !== undefined) semLavador.tipos[r.tipo]++;
+          if (r.polimento)    totalPolimento++;
+          if (r.foraListagem) totalFora++;
+          if (r.substituido)  totalSubs++;
+          const gs = diasGeral[dia] || (diasGeral[dia] = { total: 0, porPessoa: {} });
+          gs.total++;
+          gs.semLavador = (gs.semLavador || 0) + 1;
+          totalCarros++;
+          continue;
+        }
         const p = pessoas[r.nome];
         if (!p) continue;
         p.total++;
@@ -1214,7 +1232,7 @@
         }
       }
     }
-    return { pessoas, diasGeral, idasPorDia, totalCarros, totalIdas, totalPolimento, totalFora, totalSubs, totalFaltas, faltasPorDia, motivosPorDia };
+    return { pessoas, diasGeral, idasPorDia, totalCarros, totalIdas, totalPolimento, totalFora, totalSubs, totalFaltas, faltasPorDia, motivosPorDia, semLavador };
   }
 
   const fundoBranco = {
@@ -1263,7 +1281,7 @@
       data: {
         labels: chavesTipos.map((k) => TIPOS[k]),
         datasets: [{
-          data: chavesTipos.map((k) => nomes.reduce((s, n) => s + A.pessoas[n].tipos[k], 0)),
+          data: chavesTipos.map((k) => nomes.reduce((s, n) => s + A.pessoas[n].tipos[k], 0) + A.semLavador.tipos[k]),
           backgroundColor: chavesTipos.map((k) => COR_TIPO[k]), borderWidth: 0
         }]
       },
@@ -1337,7 +1355,7 @@
     for (const [dia, registros] of Object.entries(origem)) {
       if (dia < inicio) continue;
       for (const [id, r] of Object.entries(registros || {})) {
-        if (EQUIPE[r.nome] === undefined) continue;
+        if (!ehLavagemValida(r)) continue;
         saida.push({ dia, id, ...r });
       }
     }
@@ -1350,7 +1368,7 @@
     for (const [dia, registros] of Object.entries(bruto.lavagens)) {
       if (!setDias.has(dia)) continue;
       for (const [id, r] of Object.entries(registros || {})) {
-        if (EQUIPE[r.nome] === undefined) continue;
+        if (!ehLavagemValida(r)) continue;
         saida.push({ dia, id, ...r });
       }
     }
@@ -1383,7 +1401,7 @@
     Object.keys(A.diasGeral).forEach((d) => { mapaGeral[d] = A.diasGeral[d].total; });
     const diasComLavagem = Object.keys(mapaGeral).length;
     const tiposGeral = {};
-    chavesTipos.forEach((k) => { tiposGeral[k] = nomes.reduce((s, n) => s + A.pessoas[n].tipos[k], 0); });
+    chavesTipos.forEach((k) => { tiposGeral[k] = nomes.reduce((s, n) => s + A.pessoas[n].tipos[k], 0) + A.semLavador.tipos[k]; });
 
     const r = wb.addWorksheet("Resumo", { views: [{ showGridLines: false }] });
     r.columns = [28, 14, 14, 14, 14, 14, 12, 10, 12, 22, 16, 14, 14, 14].map((width) => ({ width }));
@@ -1420,6 +1438,12 @@
       pintarLetra(l.getCell(1), argbPessoa(n));
       l.getCell(1 + chavesTipos.length + 3).numFmt = "0.0";
     });
+    if (A.semLavador.total) {
+      const diasSem = Object.keys(A.diasGeral).filter((d) => A.diasGeral[d].semLavador).length;
+      const sl = r.addRow(["Sem lavador", ...chavesTipos.map((k) => A.semLavador.tipos[k]), A.semLavador.total, diasSem, mediaNum(A.semLavador.total, diasSem), "—", "", "", "", ""]);
+      corpo(sl);
+      sl.getCell(1 + chavesTipos.length + 3).numFmt = "0.0";
+    }
     const geral = r.addRow(["Geral", ...chavesTipos.map((k) => tiposGeral[k]), A.totalCarros, diasComLavagem,
       mediaNum(A.totalCarros, diasComLavagem), melhorDia(mapaGeral), A.totalIdas, A.totalPolimento, A.totalFora, A.totalSubs]);
     corpo(geral, true);
@@ -1440,14 +1464,14 @@
 
     const porDia = wb.addWorksheet("Por dia", { views: [{ state: "frozen", ySplit: 1 }] });
     porDia.columns = [14, 12, 12, 12, 10, 16].map((width) => ({ width }));
-    cabecalho(porDia.addRow(["Data", ...nomes, "Total", "Idas showroom"]));
+    cabecalho(porDia.addRow(["Data", ...nomes, "Sem lavador", "Total", "Idas showroom"]));
     const todosDias = Array.from(new Set(Object.keys(A.diasGeral).concat(Object.keys(A.idasPorDia)))).sort();
     todosDias.forEach((dia) => {
       const g = A.diasGeral[dia] || { total: 0, porPessoa: {} };
       const idasDia = A.idasPorDia[dia]
         ? nomes.reduce((s, n) => s + (A.idasPorDia[dia][n] ? A.idasPorDia[dia][n].length : 0), 0)
         : 0;
-      const l = porDia.addRow([dataExcel(dia), ...nomes.map((n) => g.porPessoa[n] || 0), g.total, idasDia]);
+      const l = porDia.addRow([dataExcel(dia), ...nomes.map((n) => g.porPessoa[n] || 0), g.semLavador || 0, g.total, idasDia]);
       corpo(l); l.getCell(1).numFmt = "dd/mm/yyyy";
     });
 
@@ -1730,7 +1754,7 @@
     if (!bruto) return [];
     const lista = [];
     for (const [dia, regs] of Object.entries(bruto.lavagens || {})) {
-      const validos = Object.values(regs || {}).filter((r) => EQUIPE[r.nome]);
+      const validos = Object.values(regs || {}).filter(ehLavagemValida);
       if (validos.length) lista.push({ dia, total: validos.length });
     }
     lista.sort((a, b) => (a.dia < b.dia ? 1 : -1));
@@ -2022,7 +2046,7 @@
     Object.keys(A.diasGeral).forEach((d) => { mapaGeral[d] = A.diasGeral[d].total; });
     const diasComLavagem = Object.keys(mapaGeral).length;
     const tiposGeral = {};
-    chavesTipos.forEach((k) => { tiposGeral[k] = nomes.reduce((s, n) => s + A.pessoas[n].tipos[k], 0); });
+    chavesTipos.forEach((k) => { tiposGeral[k] = nomes.reduce((s, n) => s + A.pessoas[n].tipos[k], 0) + A.semLavador.tipos[k]; });
 
     const mediaTxt = media(A.totalCarros, diasComLavagem);
 
@@ -2036,6 +2060,7 @@
           <div class="grande" id="numHero" data-valor="${A.totalCarros}">${A.totalCarros}</div>
           <div class="hero-pills">
             <div class="pill"><small>Dias registrados</small><b>${diasComLavagem}</b></div>
+            ${A.semLavador.total ? `<div class="pill"><small>Sem lavador informado</small><b>${A.semLavador.total}</b></div>` : ""}
           </div>
         </div>
         <div class="stats">
@@ -2163,7 +2188,7 @@
       const pessoasDia = nomes
         .filter((x) => A.diasGeral[dia].porPessoa[x])
         .map((x) => `<span style="--cor:${EQUIPE[x]}"><i></i>${x} <b>${A.diasGeral[dia].porPessoa[x]}</b></span>`)
-        .join("");
+        .join("") + (A.diasGeral[dia].semLavador ? `<span style="--cor:#64748b"><i></i>Sem lavador <b>${A.diasGeral[dia].semLavador}</b></span>` : "");
       return `
         <div class="md-item${i === 0 ? " primeiro" : ""}">
           <span class="md-pos">${i + 1}</span>
@@ -2680,7 +2705,7 @@
 
   function calDiaTemDados(dia) {
     if (!bruto || !bruto.lavagens || !bruto.lavagens[dia]) return false;
-    return Object.values(bruto.lavagens[dia]).some(r => EQUIPE[r.nome]);
+    return Object.values(bruto.lavagens[dia]).some(ehLavagemValida);
   }
 
   function calDadosDoDia(dia) {
@@ -2800,7 +2825,7 @@
       const temDados = calDiaTemDados(dataIso);
       let qtdCarros = 0;
       if (temDados) {
-        qtdCarros = Object.values(bruto.lavagens[dataIso]).filter(r => EQUIPE[r.nome]).length;
+        qtdCarros = Object.values(bruto.lavagens[dataIso]).filter(ehLavagemValida).length;
       }
       if (temDados) {
         celulas += `
